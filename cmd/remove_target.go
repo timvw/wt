@@ -58,7 +58,7 @@ func findWorktreeForRemoval(entries []worktreeListEntry, arg string, caseInsensi
 		return removeTarget{Path: path, Branch: arg, ByBranch: true}, nil
 	}
 
-	notFound := fmt.Errorf("no worktree found for: %s", arg)
+	notFound := fmt.Errorf("no worktree found for branch, path, directory or commit: %s", arg)
 	if arg == "" || len(entries) < 2 {
 		return removeTarget{}, notFound
 	}
