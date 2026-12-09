@@ -14,46 +14,55 @@ import (
 var removeForce bool
 
 var removeCmd = &cobra.Command{
-	Use:     "remove [branch]",
+	Use:     "remove [branch|path|dir|commit]",
 	Aliases: []string{"rm"},
 	Short:   "Remove a worktree",
 	Args:    cobra.RangeArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var branch string
+		var target removeTarget
 		jsonMode := isJSONOutput()
+
+		entries, err := getWorktreeListPorcelain()
+		if err != nil {
+			return fmt.Errorf("failed to get worktrees: %w", err)
+		}
 
 		// Interactive selection if no branch provided
 		if len(args) == 0 {
 			if jsonMode {
 				return fmt.Errorf("wt remove with --format json requires an explicit branch argument")
 			}
-			branches, err := getExistingWorktreeBranches()
-			if err != nil {
-				return fmt.Errorf("failed to get worktrees: %w", err)
-			}
-			if len(branches) == 0 {
+			labels, targets := removeSelectionItems(entries)
+			if len(labels) == 0 {
 				return fmt.Errorf("no worktrees to remove")
 			}
 
 			prompt := promptui.Select{
 				Label:             "Select worktree to remove",
-				Items:             branches,
-				Searcher:          fuzzy.Searcher(branches),
+				Items:             labels,
+				Searcher:          fuzzy.Searcher(labels),
 				StartInSearchMode: true,
 				Stdout:            promptOutput(),
 			}
-			_, result, err := prompt.Run()
+			idx, _, err := prompt.Run()
 			if err != nil {
 				return fmt.Errorf("selection cancelled")
 			}
-			branch = result
+			target = targets[idx]
 		} else {
-			branch = args[0]
+			target, err = findWorktreeForRemoval(entries, args[0], filesystemCaseInsensitive(".") || filesystemCaseInsensitive(worktreeRoot))
+			if err != nil {
+				return err
+			}
+		}
+		branch, existingPath := target.Branch, target.Path
+
+		if err := checkDetachedCommitsSafe(target, removeForce); err != nil {
+			return err
 		}
 
-		existingPath, exists := worktreeExists(branch)
-		if !exists {
-			return fmt.Errorf("no worktree found for branch: %s", branch)
+		if !target.ByBranch && !jsonMode {
+			fmt.Printf("Removing %s\n", target.describe())
 		}
 
 		// Build hook env for remove hooks
@@ -71,11 +80,8 @@ var removeCmd = &cobra.Command{
 
 		// Find the main worktree path (for cd after removal)
 		var mainWorktreePath string
-		if inRemovedWorktree {
-			entries, err := getWorktreeListPorcelain()
-			if err == nil && len(entries) > 0 {
-				mainWorktreePath = entries[0].Path
-			}
+		if inRemovedWorktree && len(entries) > 0 {
+			mainWorktreePath = entries[0].Path
 		}
 
 		gitArgs := []string{"worktree", "remove"}
