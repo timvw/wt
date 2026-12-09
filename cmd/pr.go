@@ -11,6 +11,10 @@ import (
 	"github.com/timvw/wt/internal/fuzzy"
 )
 
+var (
+	remote string
+)
+
 var prCmd = &cobra.Command{
 	Use:   "pr [number|url]",
 	Short: "Checkout GitHub PR in worktree (uses gh CLI)",
@@ -23,6 +27,7 @@ For GitLab Merge Requests, use 'wt mr' instead.
 Examples:
   wt pr                                        # Interactive PR selection
   wt pr 123                                    # GitHub PR number
+  wt pr -r upstream 123                        # GitHub PR number for the 'upstream' remote
   wt pr https://github.com/org/repo/pull/123   # GitHub PR URL`,
 	Args: cobra.RangeArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -73,6 +78,7 @@ For GitHub Pull Requests, use 'wt pr' instead.
 Examples:
   wt mr                                        # Interactive MR selection
   wt mr 123                                    # GitLab MR number
+  wt mr -r upstream 123                        # GitHub MR number for the 'upstream' remote
   wt mr https://gitlab.com/org/repo/-/merge_requests/123  # GitLab MR URL`,
 	Args: cobra.RangeArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -193,11 +199,11 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 	}
 
 	// Try fetching the branch directly from origin
-	fetchCmd := exec.Command("git", "fetch", "origin", branch)
+	fetchCmd := exec.Command("git", "fetch", remote, branch)
 	fetchCmd.Stderr = os.Stderr
 	if err := fetchCmd.Run(); err != nil {
 		// Fallback: fetch via PR/MR refspec (e.g. for fork PRs)
-		fallbackCmd := exec.Command("git", "fetch", "origin", fmt.Sprintf("%s:%s", refSpec, branch))
+		fallbackCmd := exec.Command("git", "fetch", remote, fmt.Sprintf("%s:%s", refSpec, branch))
 		fallbackCmd.Stderr = os.Stderr
 		_ = fallbackCmd.Run()
 	}
@@ -207,7 +213,7 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 	if branchExists(branch) {
 		gitCmd = exec.Command("git", "worktree", "add", path, branch)
 	} else {
-		gitCmd = exec.Command("git", "worktree", "add", path, "-b", branch, fmt.Sprintf("origin/%s", branch))
+		gitCmd = exec.Command("git", "worktree", "add", path, "-b", branch, fmt.Sprintf("%s/%s", remote, branch))
 	}
 	if !jsonMode {
 		gitCmd.Stdout = os.Stdout
