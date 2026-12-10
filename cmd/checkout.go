@@ -113,8 +113,16 @@ var checkoutCmd = &cobra.Command{
 			return fmt.Errorf("pre-checkout hook failed: %w", err)
 		}
 
-		// Create worktree
+		// Create worktree. A branch that only exists on a remote gets a local
+		// tracking branch from an explicitly chosen remote (see
+		// trackingSourceFor) rather than relying on git's DWIM, which fails
+		// when more than one remote has the branch.
 		gitCmd := exec.Command("git", "worktree", "add", path, branch)
+		if !localBranchExists(branch) {
+			if source := trackingSourceFor(branch); source != "" {
+				gitCmd = exec.Command("git", "worktree", "add", "--track", "-b", branch, path, source)
+			}
+		}
 		if !isJSONOutput() {
 			gitCmd.Stdout = os.Stdout
 			gitCmd.Stderr = os.Stderr

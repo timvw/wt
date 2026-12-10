@@ -76,6 +76,9 @@ Two differences from the global config file:
 
 - `root` is ignored. Worktree roots are a property of your machine, not of the
   project, so a repo cannot dictate where your worktrees land.
+- `remote` is ignored. Remote names belong to each clone — your `upstream` is a
+  colleague's `origin` — so a committed value would be wrong for half the
+  people who clone the repo. See [Remote](#remote-for-forks).
 - Hooks are merged **per hook**: a hook the repo config does not set keeps the
   value from the global config file.
 
@@ -246,6 +249,7 @@ git config --global wt.root ~/projects/worktrees
 | `wt.pattern` | `pattern` |
 | `wt.separator` | `separator` |
 | `wt.repoPattern` | `repo_pattern` |
+| `wt.remote` | `remote` (see [Remote](#remote-for-forks)) |
 | `wt.copyIgnored` | `[files] copy_ignored` (see [Files](#files)) |
 | `wt.copy` / `wt.link` / `wt.exclude` | `[files] copy` / `link` / `exclude` (**multi-valued**) |
 | `wt.context.<name>.whenpath` / `.env` | `[[context]]` (**`--global` only**) |
@@ -325,7 +329,7 @@ If git config settings seem to be ignored, run `git config --list --local` and
 
 Configuration values are resolved in this order (highest priority first):
 
-1. **Environment variables** (`WORKTREE_ROOT`, `WORKTREE_STRATEGY`, `WORKTREE_PATTERN`, `WORKTREE_SEPARATOR`, `WT_REPO_ROOT`, `WT_REPO_PATTERN`, `WT_COPY_IGNORED`)
+1. **Environment variables** (`WORKTREE_ROOT`, `WORKTREE_STRATEGY`, `WORKTREE_PATTERN`, `WORKTREE_SEPARATOR`, `WT_REPO_ROOT`, `WT_REPO_PATTERN`, `WT_REMOTE`, `WT_COPY_IGNORED`)
 2. **Local git config** (`.git/config`, via `git config --local wt.*`)
 3. **Repo config file** (`<repo>/.wt.toml`)
 4. **Config file** (`~/.config/wt/config.toml`)
@@ -367,6 +371,62 @@ Effective configuration:
   separator     = "/"                          (config file)
   hooks_policy  = prompt-untrusted             (default)
 ```
+
+## Remote (for forks)
+
+`wt` talks to one git remote: the repository pull/merge requests target. It is
+`origin` unless you say otherwise, which is wrong in the usual fork setup —
+`origin` is your fork and `upstream` the project. Set it once per clone:
+
+```bash
+git config wt.remote upstream      # this clone only (.git/config)
+wt pr 123                          # PR #123 of the repository behind upstream
+wt pr -r origin 45                 # once, for another remote
+```
+
+It resolves like every other setting, with one extra layer just above the
+default:
+
+1. `--remote` / `-r` on `wt pr` and `wt mr`
+2. `WT_REMOTE`
+3. `git config --local wt.remote`
+4. `remote = "..."` in your config file
+5. `git config --global wt.remote`
+6. **The remote `gh repo set-default` chose** (`remote.<name>.gh-resolved =
+   base` in `.git/config`) — so a clone already set up for `gh` works without
+   any wt setting
+7. `origin`
+
+It is never read from a repository's `.wt.toml`. `wt config show` prints the
+effective value and which layer supplied it.
+
+What uses it:
+
+| | |
+| --- | --- |
+| `wt pr` / `wt mr` | Looks up the PR/MR in the repository behind the remote (`gh`/`glab --repo`, with SSH host aliases resolved), lists open ones from it, and fetches its head (`pull/N/head` / `merge-requests/N/head`) from it. The same-name branch on the remote is used and tracked only when it *is* that head — a PR from a fork whose branch is called `main` gets the fork's code, not the base repository's `main` |
+| default base for `wt create` | The remote's default branch (`refs/remotes/<remote>/HEAD`), falling back to origin's, then `main`. Without a local branch of that name, the base is `<remote>/<branch>`. A remote added after cloning has no `HEAD` ref until you run `git remote set-head <remote> --auto` |
+| branch name case matching | An exact local branch is kept as typed; otherwise the remote is asked, then `origin` |
+| `wt checkout <branch>` of a branch that is not local yet | Tracks `<remote>/<branch>` if the remote has it, else `origin/<branch>`, else any remote that does — chosen explicitly, so having the branch on several remotes is not an error |
+
+The interactive `wt checkout` list is not limited to the remote: it shows your
+local branches and the branches of **every** remote, by the short name
+`wt checkout` accepts (`upstream/feat` and a fork-only `mine` show as `feat` and
+`mine`).
+
+What deliberately does **not** use it:
+
+- **Your own branches.** `wt cleanup --stale` (is the branch gone from the
+  remote?) and the CI column of `wt status` ask the remote *each branch tracks*,
+  under the name it has there (`branch.<name>.remote` and `.merge`), only
+  falling back to the configured remote and the local name for a branch that
+  tracks nothing. The forge (GitHub or GitLab) is decided per remote too. In a fork workflow your branches live on your
+  fork; asking `upstream` would report every one of them as deleted.
+- **Worktree paths and the main worktree.** `{.repo.Owner}` and `{.repo.Name}`
+  always come from `origin`'s URL, and the main worktree (`{.repo.Main}`, the
+  `[files]` copy source) is recognised by `origin`'s default branch, so changing
+  the remote never moves existing worktrees or changes where files are copied
+  from.
 
 ## Strategies & Patterns
 

@@ -123,6 +123,10 @@ wt pr                                              # interactive: fuzzy-search f
 wt mr 123                                          # looks up branch for MR !123
 wt mr https://gitlab.com/org/repo/-/merge_requests/123  # GitLab MR URL
 wt mr                                              # interactive: fuzzy-search from open MRs
+
+# Fork workflow: PRs live on "upstream", origin is your fork
+git config wt.remote upstream                      # once per clone (or let `gh repo set-default` decide)
+wt pr -r upstream 123                              # or pick the remote for one command
 ```
 
 ### Untracked files
