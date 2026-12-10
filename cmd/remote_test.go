@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,7 +144,17 @@ func TestGHResolvedRemoteFromRealGitConfig(t *testing.T) {
 	}
 }
 
-func TestForgeRepoArgFromURL(t *testing.T) {
+func TestForgeRepoArg(t *testing.T) {
+	orig := sshHostnameFn
+	t.Cleanup(func() { sshHostnameFn = orig })
+	// An ~/.ssh/config alias for a second account, as `ssh -G` would resolve it.
+	sshHostnameFn = func(host string) string {
+		if host == "github-work" {
+			return "github.com"
+		}
+		return host
+	}
+
 	cases := []struct {
 		url  string
 		typ  RemoteType
@@ -152,12 +163,25 @@ func TestForgeRepoArgFromURL(t *testing.T) {
 		{"git@github.com:timvw/wt.git", RemoteGitHub, "github.com/timvw/wt"},
 		{"https://ghe.example.com/org/repo", RemoteGitHub, "ghe.example.com/org/repo"},
 		{"git@gitlab.com:group/sub/proj.git", RemoteGitLab, "https://gitlab.com/group/sub/proj"},
+		// SSH host aliases are resolved; the alias means nothing to gh/glab.
+		{"git@github-work:acme/app.git", RemoteGitHub, "github.com/acme/app"},
+		{"ssh://git@github-work/acme/app.git", RemoteGitHub, "github.com/acme/app"},
+		// HTTPS host names are not SSH aliases.
+		{"https://github-work/acme/app.git", RemoteGitHub, "github-work/acme/app"},
+		// GitLab over HTTPS keeps its port and drops credentials and ".git".
+		{"https://user:tok@git.example.com:8443/grp/proj.git", RemoteGitLab, "https://git.example.com:8443/grp/proj"},
+		// An SSH port is not the web port.
+		{"ssh://git@git.example.com:2222/grp/proj.git", RemoteGitLab, "https://git.example.com/grp/proj"},
 		{"/some/local/path", RemoteGitHub, ""},
 		{"git@github.com:timvw/wt.git", RemoteUnknown, ""},
 	}
 	for _, tc := range cases {
-		if got := forgeRepoArgFromURL(tc.url, tc.typ); got != tc.want {
-			t.Errorf("forgeRepoArgFromURL(%q) = %q, want %q", tc.url, got, tc.want)
+		got := ""
+		if fr, ok := forgeRemoteFromURL(tc.url); ok {
+			got = forgeRepoArgFromRemote(fr, tc.typ)
+		}
+		if got != tc.want {
+			t.Errorf("forge repo arg for %q = %q, want %q", tc.url, got, tc.want)
 		}
 	}
 }
@@ -199,11 +223,11 @@ func TestRemoteBranchResolutionWithTwoRemotes(t *testing.T) {
 
 	remoteFlag = "upstream"
 
-	if got := trackingSourceFor("shared"); got != "upstream/shared" {
-		t.Errorf("trackingSourceFor(shared) = %q, want upstream/shared (configured remote first)", got)
+	if got := trackingSourceFor("shared"); got != "refs/remotes/upstream/shared" {
+		t.Errorf("trackingSourceFor(shared) = %q, want refs/remotes/upstream/shared (configured remote first)", got)
 	}
-	if got := trackingSourceFor("mine"); got != "origin/mine" {
-		t.Errorf("trackingSourceFor(mine) = %q, want origin/mine (fork-only branch)", got)
+	if got := trackingSourceFor("mine"); got != "refs/remotes/origin/mine" {
+		t.Errorf("trackingSourceFor(mine) = %q, want refs/remotes/origin/mine (fork-only branch)", got)
 	}
 	if !branchExists("mine") {
 		t.Error("branchExists(mine) = false; a branch only on the fork must still be found")
@@ -211,8 +235,26 @@ func TestRemoteBranchResolutionWithTwoRemotes(t *testing.T) {
 	if branchExists("nope") {
 		t.Error("branchExists(nope) = true")
 	}
+	// No local develop: the base must stay resolvable for `git worktree add`.
+	if got := getDefaultBase(); got != "upstream/develop" {
+		t.Errorf("getDefaultBase() = %q, want upstream/develop (upstream/HEAD, no local develop)", got)
+	}
+	run("branch", "develop", "upstream/develop")
 	if got := getDefaultBase(); got != "develop" {
-		t.Errorf("getDefaultBase() = %q, want develop (upstream/HEAD)", got)
+		t.Errorf("getDefaultBase() = %q, want develop once it exists locally", got)
+	}
+	// The main worktree is recognised by origin's default branch, whatever
+	// the configured remote: here origin has no HEAD, so "main".
+	if got := mainWorktreeBranch(); got != "main" {
+		t.Errorf("mainWorktreeBranch() = %q, want main", got)
+	}
+	run("config", "branch.renamed.remote", "origin")
+	run("config", "branch.renamed.merge", "refs/heads/feature/renamed-on-remote")
+	if r, b := branchUpstream("renamed"); r != "origin" || b != "feature/renamed-on-remote" {
+		t.Errorf("branchUpstream(renamed) = %q, %q; want origin, feature/renamed-on-remote", r, b)
+	}
+	if r, b := branchUpstream("untracked"); r != "upstream" || b != "untracked" {
+		t.Errorf("branchUpstream(untracked) = %q, %q; want upstream, untracked", r, b)
 	}
 	if got := branchRemote("tracked"); got != "origin" {
 		t.Errorf("branchRemote(tracked) = %q, want origin (its tracking remote)", got)
@@ -265,8 +307,11 @@ func TestDefaultBaseFallsBackToOriginHead(t *testing.T) {
 	t.Chdir(dir)
 	remoteFlag = "upstream"
 
-	if got := getDefaultBase(); got != "trunk" {
-		t.Errorf("getDefaultBase() = %q, want trunk", got)
+	if got := getDefaultBase(); got != "origin/trunk" {
+		t.Errorf("getDefaultBase() = %q, want origin/trunk", got)
+	}
+	if got := mainWorktreeBranch(); got != "trunk" {
+		t.Errorf("mainWorktreeBranch() = %q, want trunk (origin's default)", got)
 	}
 }
 
@@ -302,5 +347,116 @@ func TestAvailableBranchesInCIPullRequestCheckout(t *testing.T) {
 	}
 	if len(branches) != 1 || branches[0] != "pull/179/merge" {
 		t.Errorf("getAvailableBranches() = %v, want [pull/179/merge]", branches)
+	}
+}
+
+// remoteFixture builds a repository with real file-based remotes, so fetch and
+// ls-remote run for real: "up" is the base repository, "fork" a contributor's.
+type remoteFixture struct {
+	t          *testing.T
+	dir        string
+	up, fork   string
+	gitIn      func(args ...string) ([]byte, error)
+	commitInto func(bare, branch, msg string) string
+}
+
+func newRemoteFixture(t *testing.T) *remoteFixture {
+	t.Helper()
+	withRemoteConfigIsolated(t)
+	dir, gitIn := scratchGitRepo(t)
+	root := t.TempDir()
+	f := &remoteFixture{t: t, dir: dir, gitIn: gitIn,
+		up: filepath.Join(root, "up.git"), fork: filepath.Join(root, "fork.git")}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "--bare", f.up)
+	git("init", "-q", "--bare", f.fork)
+	// commitInto makes a commit with a unique message on top of nothing and
+	// stores it under the given ref of a bare repository.
+	f.commitInto = func(bare, ref, msg string) string {
+		t.Helper()
+		tree := git("--git-dir", bare, "hash-object", "-t", "tree", "-w", os.DevNull)
+		sha := git("--git-dir", bare, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", tree, "-m", msg)
+		git("--git-dir", bare, "update-ref", ref, sha)
+		return sha
+	}
+	f.run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	f.run("remote", "add", "origin", f.fork)
+	f.run("remote", "add", "upstream", f.up)
+	t.Chdir(dir)
+	return f
+}
+
+func (f *remoteFixture) run(args ...string) string {
+	f.t.Helper()
+	out, err := f.gitIn(args...)
+	if err != nil {
+		f.t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A PR from a fork whose branch has the same name as a base-repository branch
+// must check out the PR's code, not the base repository's branch.
+func TestFetchRequestHeadForkPRWithSameNameBranch(t *testing.T) {
+	f := newRemoteFixture(t)
+	baseMain := f.commitInto(f.up, "refs/heads/main", "base main")
+	prHead := f.commitInto(f.up, "refs/pull/1/head", "fork main, PR #1")
+
+	start, track := fetchRequestHead("upstream", "pull/1/head", "main")
+	if track {
+		t.Error("track = true; the base repository's main is not the PR's branch")
+	}
+	if start != prHead {
+		t.Errorf("start = %s, want the PR head %s (base main is %s)", start, prHead, baseMain)
+	}
+}
+
+// A PR from a branch of the base repository itself tracks that branch.
+func TestFetchRequestHeadSameRepoPR(t *testing.T) {
+	f := newRemoteFixture(t)
+	head := f.commitInto(f.up, "refs/heads/feat", "feat")
+	f.run("--git-dir", f.up, "update-ref", "refs/pull/2/head", head)
+
+	start, track := fetchRequestHead("upstream", "pull/2/head", "feat")
+	if !track || start != "refs/remotes/upstream/feat" {
+		t.Errorf("fetchRequestHead = %q, %v; want refs/remotes/upstream/feat, true", start, track)
+	}
+}
+
+// Without request refs on the remote, the same-name branch is all there is.
+func TestFetchRequestHeadWithoutRequestRefs(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.commitInto(f.up, "refs/heads/feat", "feat")
+
+	start, track := fetchRequestHead("upstream", "pull/3/head", "feat")
+	if !track || start != "refs/remotes/upstream/feat" {
+		t.Errorf("fetchRequestHead = %q, %v; want refs/remotes/upstream/feat, true", start, track)
+	}
+	if start, track := fetchRequestHead("upstream", "pull/4/head", "nothing"); start != "" || track {
+		t.Errorf("fetchRequestHead for a missing request = %q, %v; want \"\", false", start, track)
+	}
+}
+
+func TestResolveRemoteBranchCaseWithTwoRemotes(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.commitInto(f.fork, "refs/heads/Feature/Login", "fork branch")
+	f.commitInto(f.up, "refs/heads/main", "base")
+	remoteFlag = "upstream"
+
+	// Not on upstream, so origin (the fork) supplies the case fix.
+	if got := resolveRemoteBranchCase("feature/login"); got != "Feature/Login" {
+		t.Errorf("resolveRemoteBranchCase(feature/login) = %q, want Feature/Login", got)
+	}
+	// An exact local branch is kept as typed, without asking any remote.
+	f.run("branch", "feature/login")
+	if got := resolveRemoteBranchCase("feature/login"); got != "feature/login" {
+		t.Errorf("resolveRemoteBranchCase with a local branch = %q, want feature/login", got)
 	}
 }

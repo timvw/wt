@@ -230,39 +230,53 @@ func gitRevListAheadBehind(dir string) (string, error) {
 }
 
 // getCIStatuses fetches CI check status for each worktree branch.
-// It detects whether the repo uses GitHub or GitLab and calls the
-// appropriate CLI tool. Returns a slice parallel to statuses.
+// Returns a slice parallel to statuses.
+//
+// Each branch is looked up on the remote it tracks (see branchUpstream) — in a
+// fork workflow that is your fork, where the branch was pushed and its CI ran —
+// under the branch name it has there. The forge, and so the CLI, is decided per
+// remote, so a repository with a GitHub and a GitLab remote asks each the right
+// way.
 func getCIStatuses(statuses []worktreeStatus) []string {
 	results := make([]string, len(statuses))
 
-	remoteType := detectCIRemoteType()
-	if remoteType == RemoteUnknown {
-		return results
+	type remoteForge struct {
+		forge forgeRemote
+		typ   RemoteType
+	}
+	forges := map[string]remoteForge{}
+	forgeFor := func(remote string) remoteForge {
+		if f, ok := forges[remote]; ok {
+			return f
+		}
+		f := remoteForge{typ: RemoteUnknown}
+		if fr, ok := resolveForgeRemote(remote); ok {
+			f = remoteForge{forge: fr, typ: detectCIRemoteType(fr)}
+		}
+		forges[remote] = f
+		return f
 	}
 
 	for i, st := range statuses {
 		if st.Branch == "" {
 			continue
 		}
-		results[i] = fetchCIStatus(st.Branch, remoteType)
+		remote, remoteBranch := branchUpstream(st.Branch)
+		f := forgeFor(remote)
+		results[i] = fetchCIStatus(remoteBranch, f.forge, f.typ)
 	}
 	return results
 }
 
-// detectCIRemoteType checks if gh or glab CLI is available and
-// whether the remote points to GitHub or GitLab.
-func detectCIRemoteType() RemoteType {
-	url, err := remoteURL(currentRemote())
-	if err != nil {
-		return RemoteUnknown
-	}
-
-	if strings.Contains(url, "github.com") {
+// detectCIRemoteType checks whether a remote points to GitHub or GitLab and
+// the matching CLI is available.
+func detectCIRemoteType(fr forgeRemote) RemoteType {
+	if strings.Contains(fr.Host, "github") {
 		if _, err := exec.LookPath("gh"); err == nil {
 			return RemoteGitHub
 		}
 	}
-	if strings.Contains(url, "gitlab") {
+	if strings.Contains(fr.Host, "gitlab") {
 		if _, err := exec.LookPath("glab"); err == nil {
 			return RemoteGitLab
 		}
@@ -270,22 +284,14 @@ func detectCIRemoteType() RemoteType {
 	return RemoteUnknown
 }
 
-// fetchCIStatus returns the CI status for a single branch.
+// fetchCIStatus returns the CI status for a branch of the given repository.
 // Returns "pass", "fail", "pending", or "" if unavailable.
-//
-// The status is read from the repository behind the remote the branch tracks
-// (see branchRemote) — in a fork workflow that is your fork, where the branch
-// was pushed and its CI ran — instead of whatever gh/glab pick by default.
-func fetchCIStatus(branch string, remoteType RemoteType) string {
-	var repo repoInfo
-	if u, err := remoteURL(branchRemote(branch)); err == nil {
-		repo, _ = parseRemoteURL(u)
-	}
+func fetchCIStatus(branch string, fr forgeRemote, remoteType RemoteType) string {
 	switch remoteType {
 	case RemoteGitHub:
-		return fetchGitHubCIStatus(branch, repo)
+		return fetchGitHubCIStatus(branch, fr.repoInfo)
 	case RemoteGitLab:
-		return fetchGitLabCIStatus(branch, forgeRepoArgFromRepo(repo, RemoteGitLab))
+		return fetchGitLabCIStatus(branch, forgeRepoArgFromRemote(fr, RemoteGitLab))
 	default:
 		return ""
 	}

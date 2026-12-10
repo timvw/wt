@@ -208,22 +208,18 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 		return fmt.Errorf("%s hook failed: %w", preHookName, err)
 	}
 
-	// Try fetching the branch directly from the remote
-	fetchCmd := exec.Command("git", "fetch", remote, branch)
-	fetchCmd.Stderr = os.Stderr
-	if err := fetchCmd.Run(); err != nil {
-		// Fallback: fetch via PR/MR refspec (e.g. for fork PRs)
-		fallbackCmd := exec.Command("git", "fetch", remote, fmt.Sprintf("%s:%s", refSpec, branch))
-		fallbackCmd.Stderr = os.Stderr
-		_ = fallbackCmd.Run()
-	}
+	startPoint, track := fetchRequestHead(remote, refSpec, branch)
 
-	// Create worktree — prefer the remote-tracking branch, fall back to local
+	// Create worktree — an existing local branch as is, otherwise a new one
+	// from what fetchRequestHead resolved.
 	var gitCmd *exec.Cmd
-	if localBranchExists(branch) {
+	switch {
+	case localBranchExists(branch):
 		gitCmd = exec.Command("git", "worktree", "add", path, branch)
-	} else {
-		gitCmd = exec.Command("git", "worktree", "add", path, "-b", branch, fmt.Sprintf("%s/%s", remote, branch))
+	case startPoint != "":
+		gitCmd = exec.Command("git", "worktree", "add", path, "-b", branch, startPoint)
+	default:
+		return fmt.Errorf("could not fetch %s #%s from remote %q (tried %s and branch %s)", strings.ToUpper(prefix), prNumber, remote, refSpec, branch)
 	}
 	if !jsonMode {
 		gitCmd.Stdout = os.Stdout
@@ -233,10 +229,13 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 		return fmt.Errorf("failed to create worktree: %w", err)
 	}
 
-	// Ensure upstream tracking is set (best-effort, may fail for fork PRs)
-	upstreamCmd := exec.Command("git", "branch", "--set-upstream-to",
-		fmt.Sprintf("%s/%s", remote, branch), branch)
-	_ = upstreamCmd.Run()
+	// Track the remote branch only when it is the request's head (see
+	// fetchRequestHead); a fork's branch has nothing on this remote to track.
+	if track {
+		upstreamCmd := exec.Command("git", "branch", "--set-upstream-to",
+			fmt.Sprintf("%s/%s", remote, branch), branch)
+		_ = upstreamCmd.Run()
+	}
 
 	if !jsonMode {
 		fmt.Printf("✓ %s #%s (%s) checked out at: %s\n", strings.ToUpper(prefix), prNumber, branch, path)
@@ -266,4 +265,53 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 
 	printCDMarker(path)
 	return nil
+}
+
+// fetchRequestHead fetches a PR/MR from the remote and returns the revision to
+// start its worktree branch from, and whether that branch can track
+// <remote>/<branch>.
+//
+// The request's own head ref (pull/N/head, merge-requests/N/head) is what
+// identifies its code. The branch of the same name on the remote is only the
+// same thing when the request comes from that repository: a PR from a fork
+// whose branch is called "main" — or anything else the base repository also
+// has — would otherwise be checked out as the base repository's branch. So the
+// head ref is fetched first, and the same-name branch is used (and tracked)
+// only when it points at that very commit.
+//
+// When the head ref cannot be fetched (a forge or mirror without those refs),
+// the same-name branch is all there is, and is used as before.
+func fetchRequestHead(remote, refSpec, branch string) (startPoint string, track bool) {
+	headSHA := ""
+	headFetch := exec.Command("git", "fetch", remote, refSpec)
+	headFetch.Stderr = os.Stderr
+	if headFetch.Run() == nil {
+		if out, err := exec.Command("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}").Output(); err == nil {
+			headSHA = strings.TrimSpace(string(out))
+		}
+	}
+
+	remoteRef := "refs/remotes/" + remote + "/" + branch
+	branchFetch := exec.Command("git", "fetch", remote, branch)
+	branchFetch.Stderr = os.Stderr
+	if branchFetch.Run() == nil {
+		if out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", remoteRef+"^{commit}").Output(); err == nil {
+			if sha := strings.TrimSpace(string(out)); headSHA == "" || sha == headSHA {
+				return remoteRef, true
+			}
+		}
+	}
+
+	if headSHA == "" {
+		return "", false
+	}
+	// A request from a fork. If its local branch already exists from an
+	// earlier checkout, bring it up to date the way wt always has; git refuses
+	// anything but a fast-forward, and refuses a branch checked out somewhere.
+	if localBranchExists(branch) {
+		update := exec.Command("git", "fetch", remote, fmt.Sprintf("%s:%s", refSpec, branch))
+		update.Stderr = os.Stderr
+		_ = update.Run()
+	}
+	return headSHA, false
 }

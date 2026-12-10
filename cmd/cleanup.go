@@ -87,7 +87,8 @@ Examples:
 			}
 
 			// ls-remote once per remote, not per branch. Each branch is checked
-			// on the remote it tracks (see branchRemote): in a fork workflow
+			// on the remote it tracks, under the name it has there (see
+			// branchUpstream): in a fork workflow
 			// your branches live on your fork, so asking the remote PRs target
 			// would report every one of them as deleted.
 			type lsRemoteResult struct {
@@ -116,8 +117,9 @@ Examples:
 
 				// Check if remote branch is deleted
 				remoteDeleted := false
-				if ls := lsRemote(branchRemote(branch)); ls.err == nil {
-					remoteDeleted = isRemoteBranchDeletedFromOutput(branch, ls.output)
+				remote, remoteBranch := branchUpstream(branch)
+				if ls := lsRemote(remote); ls.err == nil {
+					remoteDeleted = isRemoteBranchDeletedFromOutput(remoteBranch, ls.output)
 				}
 
 				// Get last commit time

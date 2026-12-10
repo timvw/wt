@@ -19,26 +19,58 @@ type repoInfo struct {
 	Name  string
 }
 
-// getDefaultBase returns the default branch of the configured remote.
+// getDefaultBase returns the default base for new branches: the default
+// branch of the configured remote.
 //
 // refs/remotes/<remote>/HEAD is only created by `git clone` (or `git remote
 // set-head`), so a remote added afterwards — the usual way an "upstream" comes
 // to exist — has none. origin's is tried next: a fork's default branch almost
 // always matches its parent's.
+//
+// The short name is returned when a local branch of that name exists, which is
+// the common case and what `wt create` has always used. Otherwise it is the
+// qualified "<remote>/<branch>", so `git worktree add -b x <path> <base>` and
+// `git branch --merged <base>` still get a revision they can resolve — upstream
+// defaulting to "develop" does not mean you have a local develop.
 func getDefaultBase() string {
 	remotes := []string{currentRemote()}
 	if remotes[0] != defaultRemote {
 		remotes = append(remotes, defaultRemote)
 	}
 	for _, remote := range remotes {
-		prefix := "refs/remotes/" + remote + "/"
-		output, err := exec.Command("git", "symbolic-ref", prefix+"HEAD").Output()
-		if err != nil {
-			continue
+		if name, ok := remoteDefaultBranch(remote); ok {
+			if localBranchExists(name) {
+				return name
+			}
+			return remote + "/" + name
 		}
-		if ref := strings.TrimSpace(string(output)); strings.HasPrefix(ref, prefix) {
-			return strings.TrimPrefix(ref, prefix)
-		}
+	}
+	return "main"
+}
+
+// remoteDefaultBranch returns the branch refs/remotes/<remote>/HEAD points at.
+func remoteDefaultBranch(remote string) (string, bool) {
+	prefix := "refs/remotes/" + remote + "/"
+	output, err := exec.Command("git", "symbolic-ref", prefix+"HEAD").Output()
+	if err != nil {
+		return "", false
+	}
+	ref := strings.TrimSpace(string(output))
+	if !strings.HasPrefix(ref, prefix) {
+		return "", false
+	}
+	return strings.TrimPrefix(ref, prefix), true
+}
+
+// mainWorktreeBranch is the branch used to recognise the main worktree: origin's
+// default branch, "main" without one.
+//
+// Deliberately independent of the configured remote. The main worktree is
+// wherever your primary checkout is, and {.repo.Main} and the [files] copy
+// source must not move because upstream's default branch differs from origin's.
+func mainWorktreeBranch() string {
+	if name, ok := remoteDefaultBranch(defaultRemote); ok {
+		return name
 	}
 	return "main"
 }
@@ -97,7 +129,7 @@ func getRepoInfo() (repoInfo, error) {
 		}
 	}
 	info := repoInfo{
-		Main: getMainWorktreePath(getDefaultBase(), repoName, repoRoot, isBare),
+		Main: getMainWorktreePath(mainWorktreeBranch(), repoName, repoRoot, isBare),
 		Name: repoName,
 	}
 
@@ -292,8 +324,10 @@ func branchExists(branch string) bool {
 	return localBranchExists(branch) || trackingSourceFor(branch) != ""
 }
 
-// trackingSourceFor returns the remote-tracking ref ("<remote>/<branch>") a new
-// local branch should start from, or "" if no remote has the branch.
+// trackingSourceFor returns the remote-tracking ref a new local branch should
+// start from, fully qualified ("refs/remotes/<remote>/<branch>") so a local
+// branch that happens to be called "<remote>/<branch>" cannot shadow it, or ""
+// if no remote has the branch.
 //
 // The configured remote is preferred, then origin, then any other remote in the
 // order git lists them. Choosing explicitly rather than leaving it to git's
@@ -309,7 +343,7 @@ func trackingSourceFor(branch string) string {
 		}
 		seen[remote] = true
 		if remoteBranchExists(remote, branch) {
-			return remote + "/" + branch
+			return "refs/remotes/" + remote + "/" + branch
 		}
 	}
 	return ""
@@ -346,13 +380,36 @@ func matchRemoteBranch(branch string, lsRemoteOutput string) string {
 
 // resolveRemoteBranchCase calls git ls-remote and resolves the branch name
 // using case-insensitive matching.
+//
+// An exact local branch is kept as typed. Otherwise the configured remote is
+// asked first, then origin: in a fork workflow your own branches live on
+// origin, and those are the ones you are most likely to mistype.
 func resolveRemoteBranchCase(branch string) string {
-	cmd := exec.Command("git", "ls-remote", "--heads", currentRemote())
-	output, err := cmd.Output()
-	if err != nil {
+	if localBranchExists(branch) {
 		return branch
 	}
-	return matchRemoteBranch(branch, string(output))
+	remotes := []string{currentRemote()}
+	if remotes[0] != defaultRemote {
+		remotes = append(remotes, defaultRemote)
+	}
+	for _, remote := range remotes {
+		output, err := exec.Command("git", "ls-remote", "--heads", remote).Output()
+		if err != nil {
+			continue
+		}
+		if lsRemoteHasBranch(branch, string(output)) {
+			return branch
+		}
+		if resolved := matchRemoteBranch(branch, string(output)); resolved != branch {
+			return resolved
+		}
+	}
+	return branch
+}
+
+// lsRemoteHasBranch reports whether ls-remote output lists exactly this branch.
+func lsRemoteHasBranch(branch, lsRemoteOutput string) bool {
+	return !isRemoteBranchDeletedFromOutput(branch, lsRemoteOutput)
 }
 
 // getAvailableBranches lists local and remote-tracking branches by short name,

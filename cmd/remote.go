@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net/url"
 	"os/exec"
 	"strings"
 )
@@ -130,41 +131,116 @@ func branchRemote(branch string) string {
 	return currentRemote()
 }
 
-// forgeRepoArg returns the value for gh's and glab's --repo flag (and GH_REPO)
-// that names the repository behind a remote, or "" when its URL does not
-// parse — in which case the CLI's own repository resolution applies.
+// branchUpstream returns the remote and remote branch name a local branch
+// tracks (branch.<name>.remote and branch.<name>.merge). Without tracking
+// configuration it is the configured remote and the local branch name.
+func branchUpstream(branch string) (remote, remoteBranch string) {
+	remote = branchRemote(branch)
+	remoteBranch = branch
+	out, err := exec.Command("git", "config", "--get", "branch."+branch+".merge").Output()
+	if err == nil {
+		if merge := strings.TrimSpace(string(out)); strings.HasPrefix(merge, "refs/heads/") {
+			remoteBranch = strings.TrimPrefix(merge, "refs/heads/")
+		}
+	}
+	return remote, remoteBranch
+}
+
+// forgeRemote is what gh/glab need to know about the repository behind a
+// remote: its coordinates, with any SSH host alias resolved, and the URL it
+// was derived from.
+type forgeRemote struct {
+	repoInfo
+	url string
+}
+
+// sshHostnameFn resolves an SSH host alias to the real host name. A variable so
+// tests can stub it.
+var sshHostnameFn = defaultSSHHostname
+
+// defaultSSHHostname asks ssh how it would resolve the host (`ssh -G` prints the
+// effective configuration without connecting). This is how a remote such as
+// git@github-work:org/repo.git — an alias for a second GitHub account — is
+// turned back into github.com, which is the host gh and glab know about.
+func defaultSSHHostname(alias string) string {
+	out, err := exec.Command("ssh", "-G", alias).Output()
+	if err != nil {
+		return alias
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, "hostname "); ok {
+			if v = strings.TrimSpace(v); v != "" {
+				return v
+			}
+		}
+	}
+	return alias
+}
+
+// isSSHURL reports whether a remote URL is reached over SSH: ssh:// or the
+// scp-like user@host:path form.
+func isSSHURL(u string) bool {
+	if strings.Contains(u, "://") {
+		return strings.HasPrefix(u, "ssh://") || strings.HasPrefix(u, "git+ssh://") || strings.HasPrefix(u, "ssh+git://")
+	}
+	return true // scp-like; parseRemoteURL rejects local paths
+}
+
+// resolveForgeRemote returns the forge coordinates of a remote.
+func resolveForgeRemote(remote string) (forgeRemote, bool) {
+	u, err := remoteURL(remote)
+	if err != nil {
+		return forgeRemote{}, false
+	}
+	return forgeRemoteFromURL(u)
+}
+
+func forgeRemoteFromURL(u string) (forgeRemote, bool) {
+	info, ok := parseRemoteURL(u)
+	if !ok {
+		return forgeRemote{}, false
+	}
+	if isSSHURL(u) {
+		info.Host = sshHostnameFn(info.Host)
+	}
+	return forgeRemote{repoInfo: info, url: u}, true
+}
+
+// forgeRepoArg returns the value for gh's and glab's --repo flag that names the
+// repository behind a remote, or "" when its URL does not parse — in which case
+// the CLI's own repository resolution applies.
 //
 // Passing it explicitly keeps the lookup and the fetch on the same repository:
 // without it gh picks its own default (e.g. "upstream" over "origin"), so
 // `wt pr 123` could read PR #123 from one repository and fetch from another.
 func forgeRepoArg(remote string, remoteType RemoteType) string {
-	u, err := remoteURL(remote)
-	if err != nil {
-		return ""
-	}
-	return forgeRepoArgFromURL(u, remoteType)
-}
-
-func forgeRepoArgFromURL(u string, remoteType RemoteType) string {
-	info, ok := parseRemoteURL(u)
+	fr, ok := resolveForgeRemote(remote)
 	if !ok {
 		return ""
 	}
-	return forgeRepoArgFromRepo(info, remoteType)
+	return forgeRepoArgFromRemote(fr, remoteType)
 }
 
-func forgeRepoArgFromRepo(info repoInfo, remoteType RemoteType) string {
-	if info.Host == "" || info.Owner == "" || info.Name == "" {
+func forgeRepoArgFromRemote(fr forgeRemote, remoteType RemoteType) string {
+	if fr.Host == "" || fr.Owner == "" || fr.Name == "" {
 		return ""
 	}
 	switch remoteType {
 	case RemoteGitHub:
 		// gh: [HOST/]OWNER/REPO
-		return fmt.Sprintf("%s/%s/%s", info.Host, info.Owner, info.Name)
+		return fmt.Sprintf("%s/%s/%s", fr.Host, fr.Owner, fr.Name)
 	case RemoteGitLab:
 		// glab accepts a full URL, which carries the host (self-managed
-		// instances) and nested groups.
-		return fmt.Sprintf("https://%s/%s/%s", info.Host, info.Owner, info.Name)
+		// instances) and nested groups. An HTTP(S) remote is used as is,
+		// minus credentials and ".git", so a non-default port survives; an SSH
+		// port is not the web port, so SSH remotes get a plain https URL.
+		if parsed, err := url.Parse(fr.url); err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+			parsed.User = nil
+			parsed.Path = strings.TrimSuffix(strings.TrimSuffix(parsed.Path, "/"), ".git")
+			parsed.RawQuery, parsed.Fragment = "", ""
+			return parsed.String()
+		}
+		return fmt.Sprintf("https://%s/%s/%s", fr.Host, fr.Owner, fr.Name)
 	default:
 		return ""
 	}

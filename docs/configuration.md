@@ -404,20 +404,29 @@ What uses it:
 
 | | |
 | --- | --- |
-| `wt pr` / `wt mr` | Looks up the PR/MR in the repository behind the remote (`gh`/`glab --repo`), lists open ones from it, fetches the branch from it (or `pull/N/head` / `merge-requests/N/head` for PRs from forks) and tracks it |
-| default base for `wt create` | The remote's default branch (`refs/remotes/<remote>/HEAD`), falling back to origin's, then `main`. A remote added after cloning has no `HEAD` ref until you run `git remote set-head <remote> --auto` |
-| branch name case matching, interactive `wt checkout` list | Branches of the remote (plus your local ones) |
+| `wt pr` / `wt mr` | Looks up the PR/MR in the repository behind the remote (`gh`/`glab --repo`, with SSH host aliases resolved), lists open ones from it, and fetches its head (`pull/N/head` / `merge-requests/N/head`) from it. The same-name branch on the remote is used and tracked only when it *is* that head — a PR from a fork whose branch is called `main` gets the fork's code, not the base repository's `main` |
+| default base for `wt create` | The remote's default branch (`refs/remotes/<remote>/HEAD`), falling back to origin's, then `main`. Without a local branch of that name, the base is `<remote>/<branch>`. A remote added after cloning has no `HEAD` ref until you run `git remote set-head <remote> --auto` |
+| branch name case matching | An exact local branch is kept as typed; otherwise the remote is asked, then `origin` |
 | `wt checkout <branch>` of a branch that is not local yet | Tracks `<remote>/<branch>` if the remote has it, else `origin/<branch>`, else any remote that does — chosen explicitly, so having the branch on several remotes is not an error |
+
+The interactive `wt checkout` list is not limited to the remote: it shows your
+local branches and the branches of **every** remote, by the short name
+`wt checkout` accepts (`upstream/feat` and a fork-only `mine` show as `feat` and
+`mine`).
 
 What deliberately does **not** use it:
 
 - **Your own branches.** `wt cleanup --stale` (is the branch gone from the
-  remote?) and the CI column of `wt status` ask the remote *each branch tracks*
-  (`branch.<name>.remote`), only falling back to the configured remote for a
-  branch that tracks nothing. In a fork workflow your branches live on your
+  remote?) and the CI column of `wt status` ask the remote *each branch tracks*,
+  under the name it has there (`branch.<name>.remote` and `.merge`), only
+  falling back to the configured remote and the local name for a branch that
+  tracks nothing. The forge (GitHub or GitLab) is decided per remote too. In a fork workflow your branches live on your
   fork; asking `upstream` would report every one of them as deleted.
-- **Worktree paths.** `{.repo.Owner}` and `{.repo.Name}` always come from
-  `origin`'s URL, so changing the remote never moves existing worktrees.
+- **Worktree paths and the main worktree.** `{.repo.Owner}` and `{.repo.Name}`
+  always come from `origin`'s URL, and the main worktree (`{.repo.Main}`, the
+  `[files]` copy source) is recognised by `origin`'s default branch, so changing
+  the remote never moves existing worktrees or changes where files are copied
+  from.
 
 ## Strategies & Patterns
 
