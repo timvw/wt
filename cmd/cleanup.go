@@ -86,12 +86,23 @@ Examples:
 				flagged[c.Branch] = true
 			}
 
-			// Get ls-remote output once for all branches
-			lsRemoteCmd := exec.Command("git", "ls-remote", "--heads", "origin")
-			lsRemoteOutput, lsRemoteErr := lsRemoteCmd.Output()
-			lsRemoteStr := ""
-			if lsRemoteErr == nil {
-				lsRemoteStr = string(lsRemoteOutput)
+			// ls-remote once per remote, not per branch. Each branch is checked
+			// on the remote it tracks (see branchRemote): in a fork workflow
+			// your branches live on your fork, so asking the remote PRs target
+			// would report every one of them as deleted.
+			type lsRemoteResult struct {
+				output string
+				err    error
+			}
+			lsRemoteCache := map[string]lsRemoteResult{}
+			lsRemote := func(remote string) lsRemoteResult {
+				if r, ok := lsRemoteCache[remote]; ok {
+					return r
+				}
+				out, err := exec.Command("git", "ls-remote", "--heads", remote).Output()
+				r := lsRemoteResult{output: string(out), err: err}
+				lsRemoteCache[remote] = r
+				return r
 			}
 
 			for _, branch := range worktreeBranches {
@@ -105,8 +116,8 @@ Examples:
 
 				// Check if remote branch is deleted
 				remoteDeleted := false
-				if lsRemoteErr == nil {
-					remoteDeleted = isRemoteBranchDeletedFromOutput(branch, lsRemoteStr)
+				if ls := lsRemote(branchRemote(branch)); ls.err == nil {
+					remoteDeleted = isRemoteBranchDeletedFromOutput(branch, ls.output)
 				}
 
 				// Get last commit time

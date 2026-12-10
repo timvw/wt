@@ -11,10 +11,6 @@ import (
 	"github.com/timvw/wt/internal/fuzzy"
 )
 
-var (
-	remote string
-)
-
 var prCmd = &cobra.Command{
 	Use:   "pr [number|url]",
 	Short: "Checkout GitHub PR in worktree (uses gh CLI)",
@@ -27,7 +23,7 @@ For GitLab Merge Requests, use 'wt mr' instead.
 Examples:
   wt pr                                        # Interactive PR selection
   wt pr 123                                    # GitHub PR number
-  wt pr -r upstream 123                        # GitHub PR number for the 'upstream' remote
+  wt pr -r upstream 123                        # PR #123 of the repository behind 'upstream'
   wt pr https://github.com/org/repo/pull/123   # GitHub PR URL`,
 	Args: cobra.RangeArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,7 +34,10 @@ Examples:
 			if isJSONOutput() {
 				return fmt.Errorf("wt pr with --format json requires an explicit PR number or URL")
 			}
-			numbers, labels, err := getOpenPRs()
+			if err := requireRemote(currentRemote()); err != nil {
+				return err
+			}
+			numbers, labels, err := getOpenPRs(forgeRepoArg(currentRemote(), RemoteGitHub))
 			if err != nil {
 				return fmt.Errorf("failed to get PRs: %w (is 'gh' CLI installed?)", err)
 			}
@@ -78,7 +77,7 @@ For GitHub Pull Requests, use 'wt pr' instead.
 Examples:
   wt mr                                        # Interactive MR selection
   wt mr 123                                    # GitLab MR number
-  wt mr -r upstream 123                        # GitHub MR number for the 'upstream' remote
+  wt mr -r upstream 123                        # MR !123 of the project behind 'upstream'
   wt mr https://gitlab.com/org/repo/-/merge_requests/123  # GitLab MR URL`,
 	Args: cobra.RangeArgs(0, 1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -89,7 +88,10 @@ Examples:
 			if isJSONOutput() {
 				return fmt.Errorf("wt mr with --format json requires an explicit MR number or URL")
 			}
-			numbers, labels, err := getOpenMRs()
+			if err := requireRemote(currentRemote()); err != nil {
+				return err
+			}
+			numbers, labels, err := getOpenMRs(forgeRepoArg(currentRemote(), RemoteGitLab))
 			if err != nil {
 				return fmt.Errorf("failed to get MRs: %w (is 'glab' CLI installed?)", err)
 			}
@@ -143,8 +145,16 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 		return fmt.Errorf("invalid remote type")
 	}
 
+	// One remote for the whole operation: the PR/MR is looked up in the
+	// repository behind it and its branch fetched from it, so the two cannot
+	// disagree about which repository #N belongs to.
+	remote := currentRemote()
+	if err := requireRemote(remote); err != nil {
+		return err
+	}
+
 	// Look up the actual branch name from the PR/MR
-	branch, err := getPRBranchName(prNumber, remoteType)
+	branch, err := getPRBranchName(prNumber, remoteType, forgeRepoArg(remote, remoteType))
 	if err != nil {
 		return fmt.Errorf("failed to look up branch for %s #%s: %w", strings.ToUpper(prefix), prNumber, err)
 	}
@@ -198,7 +208,7 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 		return fmt.Errorf("%s hook failed: %w", preHookName, err)
 	}
 
-	// Try fetching the branch directly from origin
+	// Try fetching the branch directly from the remote
 	fetchCmd := exec.Command("git", "fetch", remote, branch)
 	fetchCmd.Stderr = os.Stderr
 	if err := fetchCmd.Run(); err != nil {
@@ -210,7 +220,7 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 
 	// Create worktree — prefer the remote-tracking branch, fall back to local
 	var gitCmd *exec.Cmd
-	if branchExists(branch) {
+	if localBranchExists(branch) {
 		gitCmd = exec.Command("git", "worktree", "add", path, branch)
 	} else {
 		gitCmd = exec.Command("git", "worktree", "add", path, "-b", branch, fmt.Sprintf("%s/%s", remote, branch))
@@ -225,7 +235,7 @@ func checkoutPROrMR(cmd *cobra.Command, input string, remoteType RemoteType) err
 
 	// Ensure upstream tracking is set (best-effort, may fail for fork PRs)
 	upstreamCmd := exec.Command("git", "branch", "--set-upstream-to",
-		fmt.Sprintf("origin/%s", branch), branch)
+		fmt.Sprintf("%s/%s", remote, branch), branch)
 	_ = upstreamCmd.Run()
 
 	if !jsonMode {

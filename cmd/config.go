@@ -22,6 +22,7 @@ type Config struct {
 	Hooks       Hooks  `toml:"hooks"`
 	HooksPolicy string `toml:"hooks_policy"`
 	RepoPattern string `toml:"repo_pattern"`
+	Remote      string `toml:"remote"`
 	Files       Files  `toml:"files"`
 	Trust       Trust  `toml:"trust"`
 
@@ -89,6 +90,7 @@ type configSource struct {
 	RepoPattern string
 	HooksPolicy string
 	CopyIgnored string
+	Remote      string
 }
 
 // configFilePath is the resolved path to the config file (set during loading).
@@ -357,6 +359,10 @@ func applyGitConfig(entries []gitConfigEntry, sourceLabel string) {
 	}
 	// The [files] scalar. Its list siblings are not read here because they do
 	// not collapse to one value per key — see accumulateGitConfigFilePatterns.
+	if v := strings.TrimSpace(values["wt.remote"]); v != "" {
+		gitRemote = v
+		configSources.Remote = sourceLabel
+	}
 	if v, ok := values["wt.copyignored"]; ok {
 		if b, ok := parseGitBool(v); ok {
 			filesCopyIgnored = b
@@ -496,6 +502,12 @@ const defaultConfigTemplate = `# wt configuration file
 # Example: group worktrees by a FEATURE environment variable
 # strategy = "custom"
 # pattern = "{.worktreeRoot}/{.env.FEATURE}/{.repo.Name}"
+
+# Git remote that pull/merge requests target (wt pr, wt mr) and whose default
+# branch is the default base. Set it per clone with 'git config wt.remote
+# upstream'; override once with 'wt pr --remote upstream' or WT_REMOTE.
+# Default: the remote 'gh repo set-default' marked as base, otherwise "origin".
+# remote = "origin"
 
 # Placement layout for repos cloned by 'wt clone'. Variables: {.repoRoot},
 # {.repo.Host}, {.repo.Owner}, {.repo.Name}, {.branch}, {.env.VARNAME}.
@@ -902,6 +914,7 @@ func loadWorktreeConfig() {
 		RepoPattern: "default",
 		HooksPolicy: "default",
 		CopyIgnored: "default",
+		Remote:      "default",
 	}
 
 	// Reset hooks
@@ -920,6 +933,16 @@ func loadWorktreeConfig() {
 	filesCopyIgnored = false
 
 	repoPattern = defaultRepoPattern
+
+	// The remote has one layer of its own just above the default: the remote
+	// `gh repo set-default` chose as the base repository. It sits below every
+	// wt setting, so it only fills in for a repository wt was told nothing
+	// about. See gitRemote.
+	gitRemote = defaultRemote
+	if r := ghResolvedRemoteFn(); r != "" {
+		gitRemote = r
+		configSources.Remote = "gh default repo (remote." + r + ".gh-resolved)"
+	}
 
 	// 2. Global git config (~/.gitconfig) — the broadest fallback, below wt's
 	// own config file. Read once and used three times: the scalar settings, the
@@ -1031,6 +1054,10 @@ func loadWorktreeConfig() {
 					repoPattern = strings.TrimSpace(cfg.RepoPattern)
 					configSources.RepoPattern = "config file"
 				}
+				if v := strings.TrimSpace(cfg.Remote); v != "" {
+					gitRemote = v
+					configSources.Remote = "config file"
+				}
 				worktreeHooks = cfg.Hooks
 				declaredHooks[hookSourceConfigFile] = cfg.Hooks
 				for _, event := range hookEvents {
@@ -1093,8 +1120,9 @@ func loadWorktreeConfig() {
 			}
 			var repoCfg Config
 			if md, err := toml.Decode(string(data), &repoCfg); err == nil {
-				// root, repo_root and repo_pattern are intentionally NOT loaded
-				// from repo config
+				// root, repo_root, repo_pattern and remote are intentionally NOT
+				// loaded from repo config. remote because remote names belong
+				// to each clone: see gitRemote.
 				if repoCfg.Strategy != "" {
 					worktreeStrategy = strings.ToLower(strings.TrimSpace(repoCfg.Strategy))
 					configSources.Strategy = "repo config"
@@ -1191,6 +1219,10 @@ func loadWorktreeConfig() {
 	if v, ok := os.LookupEnv("WORKTREE_SEPARATOR"); ok {
 		worktreeSeparator = v
 		configSources.Separator = "env: WORKTREE_SEPARATOR"
+	}
+	if v := strings.TrimSpace(os.Getenv("WT_REMOTE")); v != "" {
+		gitRemote = v
+		configSources.Remote = "env: WT_REMOTE"
 	}
 	if v, ok := os.LookupEnv("WT_COPY_IGNORED"); ok {
 		if b, ok := parseGitBool(v); ok {

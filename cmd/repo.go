@@ -19,14 +19,28 @@ type repoInfo struct {
 	Name  string
 }
 
+// getDefaultBase returns the default branch of the configured remote.
+//
+// refs/remotes/<remote>/HEAD is only created by `git clone` (or `git remote
+// set-head`), so a remote added afterwards — the usual way an "upstream" comes
+// to exist — has none. origin's is tried next: a fork's default branch almost
+// always matches its parent's.
 func getDefaultBase() string {
-	cmd := exec.Command("git", "symbolic-ref", "refs/remotes/origin/HEAD")
-	output, err := cmd.Output()
-	if err != nil {
-		return "main"
+	remotes := []string{currentRemote()}
+	if remotes[0] != defaultRemote {
+		remotes = append(remotes, defaultRemote)
 	}
-	ref := strings.TrimSpace(string(output))
-	return strings.TrimPrefix(ref, "refs/remotes/origin/")
+	for _, remote := range remotes {
+		prefix := "refs/remotes/" + remote + "/"
+		output, err := exec.Command("git", "symbolic-ref", prefix+"HEAD").Output()
+		if err != nil {
+			continue
+		}
+		if ref := strings.TrimSpace(string(output)); strings.HasPrefix(ref, prefix) {
+			return strings.TrimPrefix(ref, prefix)
+		}
+	}
+	return "main"
 }
 
 func getRepoInfo() (repoInfo, error) {
@@ -51,12 +65,14 @@ func getRepoInfo() (repoInfo, error) {
 		repoRoot = strings.TrimSpace(string(output))
 	}
 	repoName := ""
-	remoteURL := ""
-	cmd = exec.Command("git", "remote", "get-url", "origin")
-	output, err = cmd.Output()
-	if err == nil {
-		remoteURL = strings.TrimSpace(string(output))
-		if parsed, ok := parseRemoteURL(remoteURL); ok {
+	// The repository's identity (and so {.repo.Owner}/{.repo.Name} in worktree
+	// paths) always comes from origin, never from the configured remote:
+	// setting wt.remote, or running `gh repo set-default`, must not move where
+	// existing worktrees live.
+	originURL := ""
+	if u, err := remoteURL(defaultRemote); err == nil {
+		originURL = u
+		if parsed, ok := parseRemoteURL(originURL); ok {
 			repoName = parsed.Name
 		}
 	}
@@ -85,8 +101,8 @@ func getRepoInfo() (repoInfo, error) {
 		Name: repoName,
 	}
 
-	if remoteURL != "" {
-		if parsed, ok := parseRemoteURL(remoteURL); ok {
+	if originURL != "" {
+		if parsed, ok := parseRemoteURL(originURL); ok {
 			info.Host = parsed.Host
 			info.Owner = parsed.Owner
 		}
@@ -268,14 +284,43 @@ func findWorktreeByBranch(entries []worktreeListEntry, branch string, caseInsens
 	return "", false
 }
 
+// branchExists reports whether the branch exists locally or on any remote.
+//
+// Any remote, not just the configured one: in a fork workflow wt.remote names
+// the repository PRs target, while your own branches live on your fork.
 func branchExists(branch string) bool {
-	cmd := exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branch))
-	if cmd.Run() == nil {
-		return true
-	}
+	return localBranchExists(branch) || trackingSourceFor(branch) != ""
+}
 
-	cmd = exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/remotes/origin/%s", branch))
-	return cmd.Run() == nil
+// trackingSourceFor returns the remote-tracking ref ("<remote>/<branch>") a new
+// local branch should start from, or "" if no remote has the branch.
+//
+// The configured remote is preferred, then origin, then any other remote in the
+// order git lists them. Choosing explicitly rather than leaving it to git's
+// DWIM matters once there are several remotes: `git worktree add <path> feat`
+// refuses outright when both origin and upstream have a "feat".
+func trackingSourceFor(branch string) string {
+	candidates := []string{currentRemote(), defaultRemote}
+	candidates = append(candidates, remoteNames()...)
+	seen := map[string]bool{}
+	for _, remote := range candidates {
+		if seen[remote] {
+			continue
+		}
+		seen[remote] = true
+		if remoteBranchExists(remote, branch) {
+			return remote + "/" + branch
+		}
+	}
+	return ""
+}
+
+func localBranchExists(branch string) bool {
+	return exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branch)).Run() == nil
+}
+
+func remoteBranchExists(remote, branch string) bool {
+	return exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/remotes/%s/%s", remote, branch)).Run() == nil
 }
 
 // matchRemoteBranch parses git ls-remote --heads output and returns the
@@ -302,7 +347,7 @@ func matchRemoteBranch(branch string, lsRemoteOutput string) string {
 // resolveRemoteBranchCase calls git ls-remote and resolves the branch name
 // using case-insensitive matching.
 func resolveRemoteBranchCase(branch string) string {
-	cmd := exec.Command("git", "ls-remote", "--heads", "origin")
+	cmd := exec.Command("git", "ls-remote", "--heads", currentRemote())
 	output, err := cmd.Output()
 	if err != nil {
 		return branch
@@ -310,31 +355,34 @@ func resolveRemoteBranchCase(branch string) string {
 	return matchRemoteBranch(branch, string(output))
 }
 
+// getAvailableBranches lists local branches plus the configured remote's
+// branches, by short name, for interactive checkout.
+//
+// Other remotes are left out: their branches would show up as "fork/feat",
+// which `wt checkout` cannot check out under that name anyway.
 func getAvailableBranches() ([]string, error) {
-	cmd := exec.Command("git", "branch", "-a", "--format=%(refname:short)")
+	remotePrefix := "refs/remotes/" + currentRemote() + "/"
+	cmd := exec.Command("git", "for-each-ref", "--format=%(refname)", "refs/heads/", remotePrefix)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
 
 	branchMap := make(map[string]bool)
-
 	for _, line := range strings.Split(string(output), "\n") {
-		branch := strings.TrimSpace(line)
-		if branch == "" {
+		ref := strings.TrimSpace(line)
+		var branch string
+		switch {
+		case strings.HasPrefix(ref, "refs/heads/"):
+			branch = strings.TrimPrefix(ref, "refs/heads/")
+		case strings.HasPrefix(ref, remotePrefix):
+			branch = strings.TrimPrefix(ref, remotePrefix)
+			if branch == "HEAD" {
+				continue
+			}
+		default:
 			continue
 		}
-
-		if strings.HasPrefix(branch, "origin/HEAD") || strings.Contains(branch, "->") || strings.Contains(branch, "HEAD") {
-			continue
-		}
-
-		branch = strings.TrimPrefix(branch, "origin/")
-
-		if branch == "origin" || branch == "upstream" {
-			continue
-		}
-
 		branchMap[branch] = true
 	}
 
@@ -400,8 +448,8 @@ func parsePROutput(output string) ([]string, []string) {
 	return numbers, labels
 }
 
-func getOpenPRs() ([]string, []string, error) {
-	cmd := exec.Command("gh", "pr", "list", "--json", "number,title", "--jq", ".[] | \"\\(.number)\\t\\(.title)\"")
+func getOpenPRs(repo string) ([]string, []string, error) {
+	cmd := exec.Command("gh", withRepoArg([]string{"pr", "list", "--json", "number,title", "--jq", ".[] | \"\\(.number)\\t\\(.title)\""}, repo)...)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, nil, err
@@ -424,8 +472,8 @@ func parseMROutput(output string) ([]string, []string) {
 	return numbers, labels
 }
 
-func getOpenMRs() ([]string, []string, error) {
-	cmd := exec.Command("glab", "mr", "list")
+func getOpenMRs(repo string) ([]string, []string, error) {
+	cmd := exec.Command("glab", withRepoArg([]string{"mr", "list"}, repo)...)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, nil, err
@@ -464,17 +512,20 @@ func parseGitLabBranchName(jsonOutput string) (string, error) {
 }
 
 // getPRBranchName looks up the actual branch name for a PR/MR using the gh/glab CLI.
-func getPRBranchName(prNumber string, remoteType RemoteType) (string, error) {
+//
+// repo, when non-empty, is passed as --repo so the lookup happens in the
+// repository behind the configured remote (see forgeRepoArg).
+func getPRBranchName(prNumber string, remoteType RemoteType, repo string) (string, error) {
 	switch remoteType {
 	case RemoteGitHub:
-		cmd := exec.Command("gh", "pr", "view", prNumber, "--json", "headRefName")
+		cmd := exec.Command("gh", withRepoArg([]string{"pr", "view", prNumber, "--json", "headRefName"}, repo)...)
 		output, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("failed to get PR branch name: %w", err)
 		}
 		return parseGitHubBranchName(string(output))
 	case RemoteGitLab:
-		cmd := exec.Command("glab", "mr", "view", prNumber, "--output", "json")
+		cmd := exec.Command("glab", withRepoArg([]string{"mr", "view", prNumber, "--output", "json"}, repo)...)
 		output, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("failed to get MR branch name: %w", err)

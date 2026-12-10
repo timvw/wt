@@ -1246,6 +1246,7 @@ func TestAdvertisedGitConfigKeysAreSettable(t *testing.T) {
 		{"wt.pattern", "{.repo.Main}/../{.branch}", func() string { return worktreePattern }},
 		{"wt.separator", "-", func() string { return worktreeSeparator }},
 		{"wt.repoPattern", "{.repoRoot}/{.repo.Name}", func() string { return repoPattern }},
+		{"wt.remote", "upstream", func() string { return gitRemote }},
 		{"wt.copyIgnored", "true", func() string {
 			if filesCopyIgnored {
 				return "true"
@@ -1268,11 +1269,12 @@ func TestAdvertisedGitConfigKeysAreSettable(t *testing.T) {
 	origRoot, origRepos, origStrategy := worktreeRoot, reposRoot, worktreeStrategy
 	origPattern, origSeparator := worktreePattern, worktreeSeparator
 	origRepoPattern, origIgnored := repoPattern, filesCopyIgnored
-	origSources := configSources
+	origSources, origRemote := configSources, gitRemote
 	t.Cleanup(func() {
 		worktreeRoot, reposRoot, worktreeStrategy = origRoot, origRepos, origStrategy
 		worktreePattern, worktreeSeparator = origPattern, origSeparator
 		repoPattern, filesCopyIgnored = origRepoPattern, origIgnored
+		gitRemote = origRemote
 		configSources = origSources
 	})
 

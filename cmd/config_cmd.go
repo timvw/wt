@@ -60,6 +60,7 @@ var configShowCmd = &cobra.Command{
 					"pattern":      map[string]string{"value": pattern, "source": configSources.Pattern},
 					"separator":    map[string]string{"value": worktreeSeparator, "source": configSources.Separator},
 					"repo_pattern": map[string]string{"value": repoPattern, "source": configSources.RepoPattern},
+					"remote":       map[string]string{"value": gitRemote, "source": configSources.Remote},
 					"hooks_policy": map[string]string{"value": hooksPolicyValue, "source": hooksPolicySource},
 					"copy_ignored": map[string]string{"value": fmt.Sprintf("%t", filesCopyIgnored), "source": configSources.CopyIgnored},
 					// The lists are summarised, not enumerated: `wt info` prints
@@ -94,6 +95,7 @@ var configShowCmd = &cobra.Command{
 			{"pattern", pattern, configSources.Pattern},
 			{"separator", fmt.Sprintf("%q", worktreeSeparator), configSources.Separator},
 			{"repo_pattern", repoPattern, configSources.RepoPattern},
+			{"remote", gitRemote, configSources.Remote},
 			{"hooks_policy", hooksPolicyValue, hooksPolicySource},
 			{"copy_ignored", fmt.Sprintf("%t", filesCopyIgnored), configSources.CopyIgnored},
 		}

@@ -29,6 +29,7 @@ wt is a fast Git worktree helper written in Go. It wraps `git worktree` with a c
 | `wt pr` | Interactive: fuzzy-search from open PRs |
 | `wt mr [number\|url]` | Checkout a GitLab MR (requires `glab` CLI) |
 | `wt mr` | Interactive: fuzzy-search from open MRs |
+| `wt pr -r upstream 123` | Use another git remote (persist with `git config wt.remote upstream`; default: gh's default repo, else `origin`) |
 | `wt status` | Color-coded overview of all worktrees |
 | `wt status --ci` | Include CI/CD pipeline status per branch |
 | `wt copy [branch]` | Materialise the `[files]` set into a worktree (`--dry-run`, `--force`, `--from`) |

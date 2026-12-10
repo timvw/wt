@@ -118,8 +118,9 @@ func init() {
 	copyCmd.Flags().BoolVarP(&copyDryRun, "dry-run", "n", false, "Show what would be copied without copying")
 	copyCmd.Flags().BoolVarP(&copyForce, "force", "f", false, "Overwrite existing destination files")
 	copyCmd.Flags().StringVar(&copyFrom, "from", "", "Source worktree branch or path (default: main worktree)")
-	prCmd.Flags().StringVarP(&remote, "remote", "r", "origin", "Remote name to use")
-	mrCmd.Flags().StringVarP(&remote, "remote", "r", "origin", "Remote name to use")
+	for _, c := range []*cobra.Command{prCmd, mrCmd} {
+		c.Flags().StringVarP(&remoteFlag, "remote", "r", "", "Git remote the PR/MR belongs to (default: wt.remote, gh's default repo, or origin)")
+	}
 	for _, c := range []*cobra.Command{createCmd, checkoutCmd, prCmd, mrCmd} {
 		c.Flags().BoolVar(&noCopyFiles, "no-copy", false, "Skip the automatic [files] copy for this invocation")
 	}

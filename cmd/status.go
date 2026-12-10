@@ -252,12 +252,10 @@ func getCIStatuses(statuses []worktreeStatus) []string {
 // detectCIRemoteType checks if gh or glab CLI is available and
 // whether the remote points to GitHub or GitLab.
 func detectCIRemoteType() RemoteType {
-	cmd := exec.Command("git", "remote", "get-url", "origin")
-	output, err := cmd.Output()
+	url, err := remoteURL(currentRemote())
 	if err != nil {
 		return RemoteUnknown
 	}
-	url := strings.TrimSpace(string(output))
 
 	if strings.Contains(url, "github.com") {
 		if _, err := exec.LookPath("gh"); err == nil {
@@ -274,12 +272,20 @@ func detectCIRemoteType() RemoteType {
 
 // fetchCIStatus returns the CI status for a single branch.
 // Returns "pass", "fail", "pending", or "" if unavailable.
+//
+// The status is read from the repository behind the remote the branch tracks
+// (see branchRemote) — in a fork workflow that is your fork, where the branch
+// was pushed and its CI ran — instead of whatever gh/glab pick by default.
 func fetchCIStatus(branch string, remoteType RemoteType) string {
+	var repo repoInfo
+	if u, err := remoteURL(branchRemote(branch)); err == nil {
+		repo, _ = parseRemoteURL(u)
+	}
 	switch remoteType {
 	case RemoteGitHub:
-		return fetchGitHubCIStatus(branch)
+		return fetchGitHubCIStatus(branch, repo)
 	case RemoteGitLab:
-		return fetchGitLabCIStatus(branch)
+		return fetchGitLabCIStatus(branch, forgeRepoArgFromRepo(repo, RemoteGitLab))
 	default:
 		return ""
 	}
@@ -288,17 +294,16 @@ func fetchCIStatus(branch string, remoteType RemoteType) string {
 // fetchGitHubCIStatus uses gh to get CI status for a branch.
 // Checks both the commit status API and the check runs API (GitHub Actions),
 // preferring check runs when the commit status API has no results.
-func fetchGitHubCIStatus(branch string) string {
+func fetchGitHubCIStatus(branch string, repo repoInfo) string {
 	// Try check runs first (GitHub Actions uses this)
-	checkResult := fetchGitHubCheckRuns(branch)
+	checkResult := fetchGitHubCheckRuns(branch, repo)
 	if checkResult != "" {
 		return checkResult
 	}
 
 	// Fall back to commit status API (older CI integrations)
-	cmd := exec.Command("gh", "api",
-		fmt.Sprintf("repos/{owner}/{repo}/commits/%s/status", branch),
-		"--jq", ".state")
+	cmd := exec.Command("gh", ghAPIArgs(repo, fmt.Sprintf("commits/%s/status", branch),
+		"--jq", ".state")...)
 	output, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -307,10 +312,9 @@ func fetchGitHubCIStatus(branch string) string {
 }
 
 // fetchGitHubCheckRuns uses gh to get check run conclusions for a branch.
-func fetchGitHubCheckRuns(branch string) string {
-	cmd := exec.Command("gh", "api",
-		fmt.Sprintf("repos/{owner}/{repo}/commits/%s/check-runs", branch),
-		"--jq", ".check_runs | map(.conclusion) | unique | join(\",\")")
+func fetchGitHubCheckRuns(branch string, repo repoInfo) string {
+	cmd := exec.Command("gh", ghAPIArgs(repo, fmt.Sprintf("commits/%s/check-runs", branch),
+		"--jq", ".check_runs | map(.conclusion) | unique | join(\",\")")...)
 	output, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -350,8 +354,8 @@ func normalizeGitHubCheckRuns(conclusions string) string {
 }
 
 // fetchGitLabCIStatus uses glab to get the pipeline status for a branch.
-func fetchGitLabCIStatus(branch string) string {
-	cmd := exec.Command("glab", "ci", "status", "--branch", branch, "--output", "json")
+func fetchGitLabCIStatus(branch string, repo string) string {
+	cmd := exec.Command("glab", withRepoArg([]string{"ci", "status", "--branch", branch, "--output", "json"}, repo)...)
 	output, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -380,4 +384,20 @@ func normalizeGitLabState(jsonOutput string) string {
 	default:
 		return ""
 	}
+}
+
+// ghAPIArgs builds `gh api` arguments for a repos/<owner>/<repo>/<path>
+// endpoint. With a known repository the path and host are spelled out; without
+// one, gh's {owner}/{repo} placeholders let it resolve the repository itself.
+func ghAPIArgs(repo repoInfo, path string, extra ...string) []string {
+	args := []string{"api"}
+	if repo.Owner != "" && repo.Name != "" {
+		if repo.Host != "" {
+			args = append(args, "--hostname", repo.Host)
+		}
+		args = append(args, fmt.Sprintf("repos/%s/%s/%s", repo.Owner, repo.Name, path))
+	} else {
+		args = append(args, "repos/{owner}/{repo}/"+path)
+	}
+	return append(args, extra...)
 }
