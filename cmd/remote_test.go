@@ -229,13 +229,16 @@ func TestRemoteBranchResolutionWithTwoRemotes(t *testing.T) {
 	for _, b := range branches {
 		got[b] = true
 	}
-	for _, want := range []string{"shared", "develop"} {
+	// Every remote's branches, by the short name `wt checkout` accepts.
+	for _, want := range []string{"shared", "develop", "mine"} {
 		if !got[want] {
 			t.Errorf("getAvailableBranches() missing %q: %v", want, branches)
 		}
 	}
-	if got["HEAD"] || got["mine"] {
-		t.Errorf("getAvailableBranches() should list local + upstream only: %v", branches)
+	for b := range got {
+		if b == "HEAD" || strings.HasPrefix(b, "origin/") || strings.HasPrefix(b, "upstream/") {
+			t.Errorf("getAvailableBranches() returned %q: remote prefix or HEAD not stripped", b)
+		}
 	}
 
 	if err := requireRemote("nosuch"); err == nil {
@@ -264,5 +267,40 @@ func TestDefaultBaseFallsBackToOriginHead(t *testing.T) {
 
 	if got := getDefaultBase(); got != "trunk" {
 		t.Errorf("getDefaultBase() = %q, want trunk", got)
+	}
+}
+
+// The shape actions/checkout leaves for a pull request: detached HEAD, no
+// local branches, and the merge ref under refs/remotes/pull/ — "pull" is not a
+// configured remote. The list must not come back empty there.
+func TestAvailableBranchesInCIPullRequestCheckout(t *testing.T) {
+	withRemoteConfigIsolated(t)
+	dir, gitIn := scratchGitRepo(t)
+	for _, args := range [][]string{
+		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"update-ref", "refs/remotes/pull/179/merge", "HEAD"},
+		{"checkout", "-q", "--detach"},
+	} {
+		if out, err := gitIn(args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	out, err := gitIn("for-each-ref", "--format=%(refname)", "refs/heads/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range strings.Fields(string(out)) {
+		if out, err := gitIn("update-ref", "-d", ref); err != nil {
+			t.Fatalf("delete %s: %v: %s", ref, err, out)
+		}
+	}
+	t.Chdir(dir)
+
+	branches, err := getAvailableBranches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(branches) != 1 || branches[0] != "pull/179/merge" {
+		t.Errorf("getAvailableBranches() = %v, want [pull/179/merge]", branches)
 	}
 }

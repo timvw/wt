@@ -355,19 +355,22 @@ func resolveRemoteBranchCase(branch string) string {
 	return matchRemoteBranch(branch, string(output))
 }
 
-// getAvailableBranches lists local branches plus the configured remote's
-// branches, by short name, for interactive checkout.
+// getAvailableBranches lists local and remote-tracking branches by short name,
+// for interactive checkout.
 //
-// Other remotes are left out: their branches would show up as "fork/feat",
-// which `wt checkout` cannot check out under that name anyway.
+// The remote name is stripped for every configured remote, not just origin, so
+// a branch that only exists on "upstream" or a fork shows as "feat" — the name
+// `wt checkout` accepts, which then picks the remote to track (see
+// trackingSourceFor). Remote-tracking refs outside any configured remote keep
+// their short name, as `git branch -a` would show it.
 func getAvailableBranches() ([]string, error) {
-	remotePrefix := "refs/remotes/" + currentRemote() + "/"
-	cmd := exec.Command("git", "for-each-ref", "--format=%(refname)", "refs/heads/", remotePrefix)
+	cmd := exec.Command("git", "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/")
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
 
+	remotes := remoteNames()
 	branchMap := make(map[string]bool)
 	for _, line := range strings.Split(string(output), "\n") {
 		ref := strings.TrimSpace(line)
@@ -375,15 +378,23 @@ func getAvailableBranches() ([]string, error) {
 		switch {
 		case strings.HasPrefix(ref, "refs/heads/"):
 			branch = strings.TrimPrefix(ref, "refs/heads/")
-		case strings.HasPrefix(ref, remotePrefix):
-			branch = strings.TrimPrefix(ref, remotePrefix)
-			if branch == "HEAD" {
+		case strings.HasPrefix(ref, "refs/remotes/"):
+			branch = strings.TrimPrefix(ref, "refs/remotes/")
+			for _, remote := range remotes {
+				if strings.HasPrefix(branch, remote+"/") {
+					branch = strings.TrimPrefix(branch, remote+"/")
+					break
+				}
+			}
+			if branch == "HEAD" || strings.HasSuffix(branch, "/HEAD") {
 				continue
 			}
 		default:
 			continue
 		}
-		branchMap[branch] = true
+		if branch != "" {
+			branchMap[branch] = true
+		}
 	}
 
 	branches := []string{}
