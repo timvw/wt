@@ -89,18 +89,20 @@ nfpms:
       postinstall: scripts/postinstall.sh
       preremove: scripts/preremove.sh
 
-# Homebrew tap
-brews:
-  - repository:
+# Homebrew tap (cask; `brews` is deprecated, see
+# https://goreleaser.com/deprecations/#brews). Casks with a `binary` artifact
+# install on both macOS and Linux. Existing formula users are moved over by
+# tap_migrations.json in timvw/homebrew-tap.
+homebrew_casks:
+  - name: wt
+    repository:
       owner: timvw
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    directory: Formula
     homepage: https://github.com/timvw/wt
     description: Fast, simple Git worktree helper
-    license: MIT
-    install: |
-      bin.install "wt"
+    binaries:
+      - wt
     caveats: |
       To enable shell integration (auto-cd after checkout/create), run:
         wt init
@@ -111,8 +113,18 @@ brews:
 
       To remove shell integration later:
         wt init --uninstall
-    test: |
-      assert_match "wt version", shell_output("#{bin}/wt version")
+    hooks:
+      post:
+        # The binary is not signed/notarized: drop the quarantine attribute
+        # Homebrew sets on cask downloads so macOS Gatekeeper does not block it.
+        # {{ "{{staged_path}}" }} renders as Homebrew's {{staged_path}} install-step token.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr",
+                args:           ["-dr", "com.apple.quarantine", "{{ "{{staged_path}}" }}/wt"],
+                writable_paths: ["wt"],
+                writable_base:  :staged_path
+          end
 
 # Scoop bucket for Windows
 scoops:
